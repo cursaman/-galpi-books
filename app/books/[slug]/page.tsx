@@ -1,15 +1,18 @@
 import { notFound } from "next/navigation";
-import { books } from "../../data";
+import { getCatalog } from "../../catalog.server";
 import { Detail } from "../../ui";
-export { generateStaticParams } from "../../data";
 type Props = { params: Promise<{ slug: string }> };
 export async function generateMetadata({ params }: Props) {
   const { slug } = await params;
-  return { title: books.find((b) => b.slug === slug)?.title };
+  const catalog = await getCatalog().catch(() => null);
+  const book = catalog?.books.find((b) => b.slug === slug);
+  return { title: book?.title, description: book?.intro };
 }
 export default async function BookPage({ params }: Props) {
   const { slug } = await params;
-  const book = books.find((b) => b.slug === slug);
+  const catalog = await getCatalog().catch(() => null);
+  if (!catalog) return null;
+  const book = catalog.books.find((b) => b.slug === slug);
   if (!book) notFound();
   return <Detail book={book} />;
 }

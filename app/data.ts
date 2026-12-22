@@ -91,7 +91,3 @@ export const books = [
     ],
   },
 ];
-export type Book = (typeof books)[number];
-export function generateStaticParams() {
-  return books.map(({ slug }) => ({ slug }));
-}

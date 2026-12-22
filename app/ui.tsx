@@ -1,5 +1,5 @@
 "use client";
-import { useRouter, usePathname } from "next/navigation";
+import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 import { useState, useRef, useEffect, useContext, createContext } from "react";
@@ -17,8 +17,11 @@ import {
   Plus,
   LibraryBig,
   Sparkles,
+  RotateCcw,
+  ChevronDown,
 } from "lucide-react";
-import { books, type Book } from "./data";
+import { matches, type Book } from "./books";
+const Books = createContext<Book[]>([]);
 
 const initial = {
   dark: false,
@@ -35,7 +38,13 @@ const Preferences = createContext<{
 const key = "galpi:reader:v1";
 const HasPreviousPage = createContext(false);
 const path = (b: Book) => "/books/" + b.slug;
-export function Shell({ children }: { children: React.ReactNode }) {
+export function Shell({
+  children,
+  books,
+}: {
+  children: React.ReactNode;
+  books: Book[];
+}) {
   const route = usePathname();
   const firstRoute = useRef(route);
   const [navigated, setNavigated] = useState(false);
@@ -65,29 +74,33 @@ export function Shell({ children }: { children: React.ReactNode }) {
     }
   }
   return (
-    <Preferences.Provider value={{ prefs, update, ready }}>
-      <div className={prefs.dark ? "site dark" : "site"}>
-        <Header />
-        {warning && (
-          <p role="alert">
-            브라우저 저장소를 사용할 수 없어 변경 사항은 이 탭에서만 유지됩니다.
-          </p>
-        )}
-        <main className="wrap">
-          <HasPreviousPage.Provider value={navigated}>
-            {children}
-          </HasPreviousPage.Provider>
-        </main>
-        <footer className="wrap">
-          갈피 &nbsp; 전자책 미리보기{" "}
-          <span>이곳의 책과 작가는 모두 가상입니다.</span>
-        </footer>
-      </div>
-    </Preferences.Provider>
+    <Books.Provider value={books}>
+      <Preferences.Provider value={{ prefs, update, ready }}>
+        <div className={prefs.dark ? "site dark" : "site"}>
+          <Header />
+          {warning && (
+            <p role="alert">
+              브라우저 저장소를 사용할 수 없어 변경 사항은 이 탭에서만
+              유지됩니다.
+            </p>
+          )}
+          <main className="wrap">
+            <HasPreviousPage.Provider value={navigated}>
+              {children}
+            </HasPreviousPage.Provider>
+          </main>
+          <footer className="wrap">
+            갈피 &nbsp; 전자책 미리보기{" "}
+            <span>이곳의 책과 작가는 모두 가상입니다.</span>
+          </footer>
+        </div>
+      </Preferences.Provider>
+    </Books.Provider>
   );
 }
 
 function Header() {
+  const books = useContext(Books);
   const route = usePathname(),
     router = useRouter();
   const { prefs, update } = useContext(Preferences);
@@ -109,11 +122,7 @@ function Header() {
     window.addEventListener("keydown", focus);
     return () => window.removeEventListener("keydown", focus);
   }, []);
-  const results = books.filter((b) =>
-    (b.title + b.author)
-      .replaceAll(" ", "")
-      .includes(query.replaceAll(" ", "")),
-  );
+  const results = books.filter((b) => matches(b, query));
   return (
     <header>
       <div className="wrap top">
@@ -150,10 +159,14 @@ function Header() {
           role="search"
           onSubmit={(e) => {
             e.preventDefault();
-            if (results.length) {
-              field.current?.blur();
-              router.push(query.trim() ? path(results[0]) : "/browse");
-            }
+            field.current?.blur();
+            show(false);
+            router.push(
+              query.trim()
+                ? "/browse?q=" + encodeURIComponent(query.trim())
+                : "/browse",
+            );
+            setQuery("");
           }}
           onBlur={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget)) show(false);
@@ -166,6 +179,7 @@ function Header() {
             ref={field}
             aria-label="도서명 또는 저자 검색"
             placeholder="도서명, 저자 검색"
+            maxLength={80}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onFocus={() => show(true)}
@@ -174,7 +188,7 @@ function Header() {
           {active && (
             <div className="results">
               <b>{query ? "검색 결과" : "추천 도서"}</b>
-              {results.map((b) => (
+              {results.slice(0, 6).map((b) => (
                 <Link
                   key={b.slug}
                   href={path(b)}
@@ -187,7 +201,20 @@ function Header() {
                   {b.author}
                 </Link>
               ))}
-              {!results.length && <p>일치하는 책이 없습니다.</p>}
+              {!results.length && (
+                <>
+                  <p>일치하는 책이 없습니다.</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuery("");
+                      field.current?.focus();
+                    }}
+                  >
+                    검색어 지우기
+                  </button>
+                </>
+              )}
             </div>
           )}
         </form>
@@ -241,24 +268,62 @@ function Save({ book, compact = false }: { book: Book; compact?: boolean }) {
 }
 function Read({ book }: { book: Book }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const [pages, setPages] = useState<string[]>([]);
+  const [failed, setFailed] = useState(false);
+  const [open, setOpen] = useState(false);
+  const router = useRouter();
+  const route = usePathname();
   const { prefs, update } = useContext(Preferences);
-  const index = prefs.pages[book.slug] || 0;
+  const saved = prefs.pages[book.slug];
+  const index =
+    Number.isInteger(saved) && saved > 0
+      ? Math.min(saved, (pages.length || book.page_count) - 1)
+      : 0;
+  useEffect(() => {
+    if (!open) return;
+    const ctrl = new AbortController();
+    async function load() {
+      try {
+        const res = await fetch("/api/preview/" + book.slug, {
+          signal: ctrl.signal,
+          cache: "no-store",
+        });
+        if (!res.ok) throw new Error("unavailable");
+        const data = await res.json();
+        if (!data.pages?.length) throw new Error("empty");
+        if (!ctrl.signal.aborted) setPages(data.pages);
+      } catch {
+        if (!ctrl.signal.aborted) setFailed(true);
+      }
+    }
+    load();
+    return () => ctrl.abort();
+  }, [book.slug, open]);
   function go(i: number) {
     update({ pages: { ...prefs.pages, [book.slug]: i } });
     ref.current?.querySelector("article")?.scrollTo(0, 0);
   }
   return (
     <>
-      <button className="primary" onClick={() => ref.current?.showModal()}>
+      <button
+        className="primary"
+        onClick={() => {
+          setFailed(false);
+          setPages([]);
+          setOpen(true);
+          ref.current?.showModal();
+        }}
+      >
         <BookOpen size={19} />
         {index ? "이어 읽기" : "미리 읽기"}
       </button>
       <dialog
         ref={ref}
+        onClose={() => setOpen(false)}
         aria-label={book.title + " 미리 읽기"}
         onKeyDown={(e) => {
-          if (e.key === "ArrowRight" && index < book.pages.length - 1)
-            go(index + 1);
+          if (!pages.length) return;
+          if (e.key === "ArrowRight" && index < pages.length - 1) go(index + 1);
           if (e.key === "ArrowLeft" && index) go(index - 1);
         }}
       >
@@ -284,46 +349,73 @@ function Read({ book }: { book: Book }) {
               <X />
             </button>
           </div>
-          <article style={{ fontSize: prefs.size }}>
-            <small>{book.author} 지음</small>
-            <h2>{book.chapter}</h2>
-            {book.pages[index].split("\n\n").map((p) => (
-              <p key={p}>{p}</p>
-            ))}
-            {index === book.pages.length - 1 && (
-              <div className="end">
-                미리 읽기가 끝났습니다.
-                <Save book={book} />
+          {!pages.length ? (
+            <div className="empty" role="status">
+              {failed
+                ? "미리 읽기를 불러오지 못했습니다. 창을 닫고 다시 시도해 주세요."
+                : "책을 펼치는 중입니다…"}
+            </div>
+          ) : (
+            <>
+              <div className="readProgress">
+                <span
+                  style={{ width: ((index + 1) / pages.length) * 100 + "%" }}
+                />
               </div>
-            )}
-          </article>
-          <div className="pager">
-            <button disabled={!index} onClick={() => go(index - 1)}>
-              <ChevronLeft size={17} />
-              이전
-            </button>
-            <span aria-live="polite">
-              {index + 1} / {book.pages.length}
-            </span>
-            {index < book.pages.length - 1 ? (
-              <button onClick={() => go(index + 1)}>
-                다음
-                <ChevronRight size={17} />
-              </button>
-            ) : (
-              <button onClick={() => go(0)}>처음으로</button>
-            )}
-          </div>
+              <article style={{ fontSize: prefs.size }}>
+                <small>{book.author} 지음</small>
+                <h2>{book.chapter}</h2>
+                {pages[index].split("\n\n").map((p) => (
+                  <p key={p}>{p}</p>
+                ))}
+                {index === pages.length - 1 && (
+                  <div className="end">
+                    미리 읽기가 끝났습니다.
+                    <Save book={book} />
+                    <button
+                      className="toDetail"
+                      onClick={() => {
+                        ref.current?.close();
+                        if (route !== path(book)) router.push(path(book));
+                      }}
+                    >
+                      도서 상세로 돌아가기
+                      <ChevronRight size={17} />
+                    </button>
+                  </div>
+                )}
+              </article>
+              <div className="pager">
+                <button disabled={!index} onClick={() => go(index - 1)}>
+                  <ChevronLeft size={17} />
+                  이전
+                </button>
+                <span aria-live="polite">
+                  {index + 1} / {pages.length}
+                </span>
+                {index < pages.length - 1 ? (
+                  <button onClick={() => go(index + 1)}>
+                    다음
+                    <ChevronRight size={17} />
+                  </button>
+                ) : (
+                  <button onClick={() => go(0)}>처음으로</button>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </dialog>
     </>
   );
 }
 function Hero() {
+  const books = useContext(Books).slice(0, 3);
   const [slide, set] = useState(0),
-    b = books[slide];
+    b = books[slide] ?? books[0];
+  if (!b) return null;
   return (
-    <section className={"hero slide" + slide} aria-label="오늘의 추천 도서">
+    <section className={"hero slide" + b.cover} aria-label="오늘의 추천 도서">
       <div className="blurb" key={b.slug}>
         <div className="pick">
           <Sparkles size={17} fill="currentColor" />
@@ -345,41 +437,80 @@ function Hero() {
       >
         <Cover book={b} priority />
       </Link>
-      <div className="slides">
-        <button
-          aria-label="이전 추천 도서"
-          onClick={() => set((slide + 2) % 3)}
-        >
-          <ChevronLeft size={18} />
-        </button>
-        <span aria-live="polite">0{slide + 1}</span>
-        <div className="track">
-          <i style={{ width: ((slide + 1) / 3) * 100 + "%" }} />
+      {books.length > 1 && (
+        <div className="slides">
+          <button
+            aria-label="이전 추천 도서"
+            onClick={() => set((slide + books.length - 1) % books.length)}
+          >
+            <ChevronLeft size={18} />
+          </button>
+          <span aria-live="polite">0{slide + 1}</span>
+          <div className="track">
+            <i style={{ width: ((slide + 1) / books.length) * 100 + "%" }} />
+          </div>
+          0{books.length}
+          <button
+            aria-label="다음 추천 도서"
+            onClick={() => set((slide + 1) % books.length)}
+          >
+            <ChevronRight size={18} />
+          </button>
         </div>
-        03
-        <button
-          aria-label="다음 추천 도서"
-          onClick={() => set((slide + 1) % 3)}
-        >
-          <ChevronRight size={18} />
-        </button>
-      </div>
+      )}
     </section>
   );
 }
-export function Catalog({ mode }: { mode: "home" | "browse" | "library" }) {
-  const { prefs, ready } = useContext(Preferences),
-    [category, filter] = useState("전체");
+export function Browse() {
+  const params = useSearchParams();
+  return (
+    <Catalog
+      mode="browse"
+      query={params.get("q")?.trim().slice(0, 80) || ""}
+      genre={params.get("genre") || "전체"}
+      sort={params.get("sort") || ""}
+    />
+  );
+}
+export function Catalog({
+  mode,
+  query = "",
+  genre = "전체",
+  sort = "",
+}: {
+  mode: "home" | "browse" | "library";
+  query?: string;
+  genre?: string;
+  sort?: string;
+}) {
+  const { prefs, ready } = useContext(Preferences);
+  const books = useContext(Books);
+  const genres = ["전체", ...new Set(books.map((b) => b.category))];
+  const category = genres.includes(genre) ? genre : "전체";
+  const sorting = sort === "title" || sort === "author" ? sort : "";
+  function change(q: string, g: string, s: string) {
+    const p = new URLSearchParams();
+    if (q) p.set("q", q);
+    if (g !== "전체") p.set("genre", g);
+    if (s) p.set("sort", s);
+    window.history.replaceState(
+      null,
+      "",
+      p.size ? "/browse?" + p.toString() : "/browse",
+    );
+  }
   const home = mode === "home",
     library = mode === "library";
   const order = library
     ? prefs.saved.map((id) => books.find((b) => b.slug === id)!).filter(Boolean)
     : home
-      ? [1, 2, 3, 4, 5, 0].map((i) => books[i])
+      ? [...books.slice(1, 6), ...books.slice(0, 1)]
       : books;
   const items = order.filter(
-    (b) => category === "전체" || b.category === category,
+    (b) =>
+      (category === "전체" || b.category === category) && matches(b, query),
   );
+  if (sorting) items.sort((a, b) => a[sorting].localeCompare(b[sorting], "ko"));
   const Heading = home ? "h2" : "h1";
   return (
     <>
@@ -389,6 +520,20 @@ export function Catalog({ mode }: { mode: "home" | "browse" | "library" }) {
           <Heading>
             {home ? "에디터 추천" : library ? "내 서재" : "둘러보기"}
           </Heading>
+          {mode === "browse" && (
+            <label className="ordering">
+              <select
+                aria-label="도서 정렬"
+                value={sorting}
+                onChange={(e) => change(query, category, e.target.value)}
+              >
+                <option value="">추천순</option>
+                <option value="title">제목순</option>
+                <option value="author">저자순</option>
+              </select>
+              <ChevronDown size={17} />
+            </label>
+          )}
           {home && (
             <Link href="/browse">
               전체 보기
@@ -400,16 +545,64 @@ export function Catalog({ mode }: { mode: "home" | "browse" | "library" }) {
           <p className="note">이 브라우저에 저장한 책 {items.length}권</p>
         )}
         {mode === "browse" && (
-          <div className="filters">
-            {["전체", "소설", "에세이", "자연", "SF"].map((c) => (
-              <button
-                key={c}
-                aria-pressed={category === c}
-                onClick={() => filter(c)}
-              >
-                {c}
-              </button>
-            ))}
+          <>
+            <div className="filters" role="group" aria-label="장르 선택">
+              {genres.map((c) => (
+                <button
+                  key={c}
+                  aria-pressed={category === c}
+                  onClick={() => change(query, c, sorting)}
+                >
+                  {c}
+                </button>
+              ))}
+            </div>
+            <div className="summary">
+              {query && (
+                <button
+                  className="term"
+                  aria-label="검색어 삭제"
+                  onClick={() => change("", category, sorting)}
+                >
+                  <span>{query}</span>
+                  <X size={16} />
+                </button>
+              )}
+              <span role="status">
+                {query ? "검색 결과 " : "전체 "}
+                <b>{items.length}권</b>
+              </span>
+              {(!!query || category !== "전체" || sorting) && (
+                <button
+                  className="reset"
+                  onClick={() => change("", "전체", "")}
+                >
+                  <RotateCcw size={15} />
+                  초기화
+                </button>
+              )}
+            </div>
+          </>
+        )}
+        {!library && !items.length && (
+          <div className="empty">
+            <Search size={36} />
+            <h2>
+              {books.length
+                ? "조건에 맞는 책이 없어요"
+                : "아직 공개된 책이 없어요"}
+            </h2>
+            {!!books.length && (
+              <>
+                <p>검색어를 바꾸거나 다른 장르를 선택해 보세요.</p>
+                <button
+                  className="primary"
+                  onClick={() => change("", "전체", "")}
+                >
+                  모든 책 보기
+                </button>
+              </>
+            )}
           </div>
         )}
         <div className="grid">
@@ -420,7 +613,8 @@ export function Catalog({ mode }: { mode: "home" | "browse" | "library" }) {
               <span>{b.author}</span>
               {library && prefs.pages[b.slug] > 0 && (
                 <small>
-                  읽던 곳 {prefs.pages[b.slug] + 1} / {b.pages.length}
+                  읽던 곳 {Math.min(prefs.pages[b.slug] + 1, b.page_count)} /{" "}
+                  {b.page_count}
                 </small>
               )}
             </Link>
@@ -443,6 +637,15 @@ export function Catalog({ mode }: { mode: "home" | "browse" | "library" }) {
 export function Detail({ book }: { book: Book }) {
   const router = useRouter();
   const hasPrevious = useContext(HasPreviousPage);
+  const books = useContext(Books);
+  const related = books
+    .filter((b) => b.slug !== book.slug)
+    .sort(
+      (a, b) =>
+        Number(b.category === book.category) -
+        Number(a.category === book.category),
+    )
+    .slice(0, 3);
   return (
     <>
       <button
@@ -462,12 +665,34 @@ export function Detail({ book }: { book: Book }) {
           <h1>{book.title}</h1>
           <span>{book.author} 지음</span>
           <p>{book.intro}</p>
+          <div className="excerpt">
+            <BookOpen size={17} />
+            {book.chapter}
+            <span>{book.page_count}쪽 미리 읽기</span>
+          </div>
           <div className="actions">
-            <Read book={book} />
+            <Read key={book.slug} book={book} />
             <Save book={book} />
           </div>
         </div>
       </section>
+      {related.length > 0 && (
+        <section className="also">
+          <h2>함께 읽기 좋은 책</h2>
+          <div>
+            {related.map((b) => (
+              <Link key={b.slug} href={path(b)}>
+                <Cover book={b} />
+                <div>
+                  <h3>{b.title}</h3>
+                  <p>{b.author}</p>
+                </div>
+                <ChevronRight size={18} />
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
     </>
   );
 }
