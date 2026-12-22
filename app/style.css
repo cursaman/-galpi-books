@@ -276,7 +276,7 @@ main {
   line-height: 1.35;
   margin: 14px 0;
 }
-.blurb p {
+.blurb > p {
   white-space: pre-line;
   font-size: 18px;
   line-height: 1.6;
@@ -311,7 +311,7 @@ main {
   color: var(--text);
   padding: 0 17px;
 }
-.hero .save {
+.hero .actions > .save {
   width: 48px;
   padding: 0;
   background: #ffffffaf;
@@ -458,7 +458,7 @@ main {
   letter-spacing: -0.038em;
 }
 .card > span:not(.cover),
-.detail span:not(.cover),
+.detail > div > span,
 .reader small {
   color: var(--quiet);
   font-size: 15px;
@@ -514,13 +514,13 @@ main {
   width: 30%;
   flex: none;
 }
-.detail b {
+.detail > div > b {
   color: var(--blue);
 }
 .detail h1 {
   font-size: clamp(28px, 3vw, 40px);
 }
-.detail p {
+.detail > div > p {
   margin-top: 20px;
   line-height: 1.85;
   font-size: 18px;
@@ -534,6 +534,7 @@ footer {
   justify-content: space-between;
 }
 dialog {
+  text-align:left;
   border: none;
   color: var(--text);
   background: var(--paper);
@@ -621,7 +622,7 @@ article p {
   .detail {
     padding: 5%;
   }
-  .blurb p {
+  .blurb > p {
     font-size: 16px;
   }
 }
@@ -701,7 +702,7 @@ article p {
     font-size: clamp(21px, 5.45vw, 32px);
     margin: 12px 0;
   }
-  .blurb p {
+  .blurb > p {
     font-size: clamp(13px, 3.05vw, 16px);
     letter-spacing: -0.045em;
   }
@@ -729,7 +730,7 @@ article p {
     padding: 0 14px;
     border-radius: 10px;
   }
-  .hero .save {
+  .hero .actions > .save {
     width: 42px;
   }
   .slides {
@@ -769,7 +770,7 @@ article p {
   .detail > .cover {
     width: 45%;
   }
-  .detail p {
+  .detail > div > p {
     text-align: left;
     font-size: 16px;
   }
@@ -822,7 +823,7 @@ article p {
   .results {
     right: -24px;
   }
-  .blurb p {
+  .blurb > p {
     font-size: 12px;
   }
   .feature {

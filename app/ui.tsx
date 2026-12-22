@@ -21,21 +21,14 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { matches, type Book } from "./books";
+import {
+  Account,
+  Preferences,
+  useLibraryState,
+  useLibrary,
+} from "./library/state";
+import { AccountButton } from "./library/account";
 const Books = createContext<Book[]>([]);
-
-const initial = {
-  dark: false,
-  saved: [] as string[],
-  pages: {} as Record<string, number>,
-  size: 19,
-};
-type Prefs = typeof initial;
-const Preferences = createContext<{
-  prefs: Prefs;
-  update: (v: Partial<Prefs>) => void;
-  ready: boolean;
-}>({ prefs: initial, update: () => {}, ready: false });
-const key = "galpi:reader:v1";
 const HasPreviousPage = createContext(false);
 const path = (b: Book) => "/books/" + b.slug;
 export function Shell({
@@ -51,37 +44,17 @@ export function Shell({
   useEffect(() => {
     if (route !== firstRoute.current) setNavigated(true);
   }, [route]);
-  const [prefs, setPrefs] = useState(initial);
-  const [ready, setReady] = useState(false);
-  const [warning, warn] = useState(false);
-  useEffect(() => {
-    try {
-      const p = JSON.parse(localStorage.getItem(key) || "null");
-      if (p && Array.isArray(p.saved) && p.pages)
-        setPrefs({ ...initial, ...p });
-    } catch {
-      warn(true);
-    }
-    setReady(true);
-  }, []);
-  function update(v: Partial<Prefs>) {
-    const next = { ...prefs, ...v };
-    setPrefs(next);
-    try {
-      localStorage.setItem(key, JSON.stringify(next));
-    } catch {
-      warn(true);
-    }
-  }
+  const state = useLibraryState();
+  const { prefs, problem, retry } = state;
+  const { user } = useContext(Account);
   return (
     <Books.Provider value={books}>
-      <Preferences.Provider value={{ prefs, update, ready }}>
+      <Preferences.Provider value={state}>
         <div className={prefs.dark ? "site dark" : "site"}>
           <Header />
-          {warning && (
-            <p role="alert">
-              브라우저 저장소를 사용할 수 없어 변경 사항은 이 탭에서만
-              유지됩니다.
+          {problem && (
+            <p role="alert" className="syncAlert">
+              {problem} {user && <button onClick={retry}>다시 시도</button>}
             </p>
           )}
           <main className="wrap">
@@ -103,7 +76,7 @@ function Header() {
   const books = useContext(Books);
   const route = usePathname(),
     router = useRouter();
-  const { prefs, update } = useContext(Preferences);
+  const { prefs, update } = useLibrary();
   const field = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState(""),
     [active, show] = useState(false);
@@ -225,6 +198,7 @@ function Header() {
         >
           {prefs.dark ? <Sun /> : <Moon />}
         </button>
+        <AccountButton />
       </div>
     </header>
   );
@@ -236,15 +210,14 @@ function Cover({ book, priority = false }: { book: Book; priority?: boolean }) {
         src={"/book" + book.cover + ".webp"}
         unoptimized
         priority={priority}
-        width={508}
-        height={508}
+        fill
         alt={book.title + " 표지"}
       />
     </span>
   );
 }
 function Save({ book, compact = false }: { book: Book; compact?: boolean }) {
-  const { prefs, update } = useContext(Preferences),
+  const { prefs, toggle, ready } = useLibrary(),
     saved = prefs.saved.includes(book.slug);
   const label = saved ? "서재에서 빼기" : "서재에 담기";
   return (
@@ -253,13 +226,8 @@ function Save({ book, compact = false }: { book: Book; compact?: boolean }) {
       aria-pressed={saved}
       aria-label={label}
       title={label}
-      onClick={() =>
-        update({
-          saved: saved
-            ? prefs.saved.filter((id) => id !== book.slug)
-            : [book.slug, ...prefs.saved],
-        })
-      }
+      disabled={!ready}
+      onClick={() => toggle(book.slug)}
     >
       <Bookmark size={20} fill={saved ? "currentColor" : "none"} />
       {!compact && label}
@@ -273,8 +241,14 @@ function Read({ book }: { book: Book }) {
   const [open, setOpen] = useState(false);
   const router = useRouter();
   const route = usePathname();
-  const { prefs, update } = useContext(Preferences);
-  const saved = prefs.pages[book.slug];
+  const { prefs, update, entries, remember, ready, pending, problem } =
+    useLibrary();
+  const entry = entries[book.slug];
+  const saved = entry?.page_index ?? 0;
+  const paragraph = entry?.paragraph_index ?? 0;
+  const scroller = useRef<HTMLElement>(null);
+  const target = useRef(0);
+  const targetScroll = useRef(0);
   const index =
     Number.isInteger(saved) && saved > 0
       ? Math.min(saved, (pages.length || book.page_count) - 1)
@@ -291,7 +265,10 @@ function Read({ book }: { book: Book }) {
         if (!res.ok) throw new Error("unavailable");
         const data = await res.json();
         if (!data.pages?.length) throw new Error("empty");
-        if (!ctrl.signal.aborted) setPages(data.pages);
+        if (!ctrl.signal.aborted) {
+          setPages(data.pages);
+          remember(book.slug, index, paragraph);
+        }
       } catch {
         if (!ctrl.signal.aborted) setFailed(true);
       }
@@ -300,14 +277,26 @@ function Read({ book }: { book: Book }) {
     return () => ctrl.abort();
   }, [book.slug, open]);
   function go(i: number) {
-    update({ pages: { ...prefs.pages, [book.slug]: i } });
-    ref.current?.querySelector("article")?.scrollTo(0, 0);
+    target.current = 0;
+    remember(book.slug, i, 0);
   }
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !pages.length || !open) return;
+    if (target.current > 0)
+      el.querySelectorAll("p")[target.current]?.scrollIntoView({
+        block: "start",
+      });
+    else el.scrollTop = 0;
+    targetScroll.current = el.scrollTop;
+  }, [pages, index, open]);
   return (
     <>
       <button
         className="primary"
+        disabled={!ready}
         onClick={() => {
+          target.current = paragraph;
           setFailed(false);
           setPages([]);
           setOpen(true);
@@ -315,7 +304,7 @@ function Read({ book }: { book: Book }) {
         }}
       >
         <BookOpen size={19} />
-        {index ? "이어 읽기" : "미리 읽기"}
+        {entry?.read_at ? "이어 읽기" : "미리 읽기"}
       </button>
       <dialog
         ref={ref}
@@ -362,11 +351,42 @@ function Read({ book }: { book: Book }) {
                   style={{ width: ((index + 1) / pages.length) * 100 + "%" }}
                 />
               </div>
-              <article style={{ fontSize: prefs.size }}>
+              <article
+                style={{ fontSize: prefs.size + "px" }}
+                ref={scroller}
+                onScroll={(event) => {
+                  const el = event.currentTarget;
+                  if (Math.abs(el.scrollTop - targetScroll.current) < 5) return;
+                  const line = el.getBoundingClientRect().top + 65;
+                  const next = Array.from(
+                    el.querySelectorAll("p"),
+                  ).findLastIndex((p) => p.getBoundingClientRect().top <= line);
+                  if (next >= 0 && next !== paragraph) {
+                    targetScroll.current = el.scrollTop;
+                    remember(book.slug, index, next);
+                  }
+                }}
+              >
                 <small>{book.author} 지음</small>
                 <h2>{book.chapter}</h2>
-                {pages[index].split("\n\n").map((p) => (
-                  <p key={p}>{p}</p>
+                {pages[index].split("\n\n").map((p, i) => (
+                  <p className="passage" key={i}>
+                    <button
+                      aria-label={i + 1 + "번째 문단에 책갈피"}
+                      aria-pressed={i === paragraph}
+                      title="여기서 이어 읽기"
+                      onClick={() => {
+                        targetScroll.current = scroller.current?.scrollTop ?? 0;
+                        remember(book.slug, index, i);
+                      }}
+                    >
+                      <Bookmark
+                        size={17}
+                        fill={i === paragraph ? "currentColor" : "none"}
+                      />
+                    </button>
+                    {p}
+                  </p>
                 ))}
                 {index === pages.length - 1 && (
                   <div className="end">
@@ -385,6 +405,12 @@ function Read({ book }: { book: Book }) {
                   </div>
                 )}
               </article>
+              <div role="status" className="readStatus">
+                {problem ||
+                  (pending
+                    ? "저장 중…"
+                    : paragraph + 1 + "번째 문단에 책갈피를 꽂았어요")}
+              </div>
               <div className="pager">
                 <button disabled={!index} onClick={() => go(index - 1)}>
                   <ChevronLeft size={17} />
@@ -483,7 +509,9 @@ export function Catalog({
   genre?: string;
   sort?: string;
 }) {
-  const { prefs, ready } = useContext(Preferences);
+  const { prefs, ready, recent, entries, pending, problem } = useLibrary();
+  const { user, client } = useContext(Account);
+  const [history, setHistory] = useState(false);
   const books = useContext(Books);
   const genres = ["전체", ...new Set(books.map((b) => b.category))];
   const category = genres.includes(genre) ? genre : "전체";
@@ -502,7 +530,9 @@ export function Catalog({
   const home = mode === "home",
     library = mode === "library";
   const order = library
-    ? prefs.saved.map((id) => books.find((b) => b.slug === id)!).filter(Boolean)
+    ? (history ? recent : prefs.saved)
+        .map((id) => books.find((b) => b.slug === id)!)
+        .filter(Boolean)
     : home
       ? [...books.slice(1, 6), ...books.slice(0, 1)]
       : books;
@@ -542,7 +572,44 @@ export function Catalog({
           )}
         </div>
         {library && (
-          <p className="note">이 브라우저에 저장한 책 {items.length}권</p>
+          <>
+            <div className="shelfInfo">
+              <span>
+                {user
+                  ? pending
+                    ? "저장 중…"
+                    : problem
+                      ? "동기화 확인 필요"
+                      : "계정 서재"
+                  : client
+                    ? "비회원 기록은 이 브라우저에 저장됩니다."
+                    : "이 브라우저에 저장된 서재입니다."}
+              </span>
+            </div>
+            <div className="shelfTabs" role="group" aria-label="서재 보기">
+              <button aria-pressed={!history} onClick={() => setHistory(false)}>
+                담은 책{" "}
+                <span>
+                  {
+                    prefs.saved.filter((id) => books.some((b) => b.slug === id))
+                      .length
+                  }
+                </span>
+              </button>
+              <button aria-pressed={history} onClick={() => setHistory(true)}>
+                최근 읽은 책{" "}
+                <span>
+                  {
+                    recent.filter((id) => books.some((b) => b.slug === id))
+                      .length
+                  }
+                </span>
+              </button>
+            </div>
+            {!ready && !problem && (
+              <p role="status">서재를 불러오는 중입니다…</p>
+            )}
+          </>
         )}
         {mode === "browse" && (
           <>
@@ -607,24 +674,39 @@ export function Catalog({
         )}
         <div className="grid">
           {items.map((b) => (
-            <Link className="card" key={b.slug} href={path(b)}>
-              <Cover book={b} />
-              <h3>{b.title}</h3>
-              <span>{b.author}</span>
-              {library && prefs.pages[b.slug] > 0 && (
-                <small>
-                  읽던 곳 {Math.min(prefs.pages[b.slug] + 1, b.page_count)} /{" "}
-                  {b.page_count}
-                </small>
+            <div key={b.slug} className="shelfItem">
+              <Link className="card" href={path(b)}>
+                <Cover book={b} />
+                <h3>{b.title}</h3>
+                <span>{b.author}</span>
+                {library && entries[b.slug]?.read_at && (
+                  <small>
+                    {Math.min(entries[b.slug].page_index + 1, b.page_count)} /{" "}
+                    {b.page_count}쪽 &nbsp;{" "}
+                    {entries[b.slug].paragraph_index + 1}번째 문단
+                  </small>
+                )}
+              </Link>
+              {library && (
+                <>
+                  <Save book={b} compact />
+                  {entries[b.slug]?.read_at && <Read book={b} />}
+                </>
               )}
-            </Link>
+            </div>
           ))}
         </div>
         {library && ready && !items.length && (
           <div className="empty">
             <LibraryBig size={38} />
-            <h2>아직 서재가 비어 있어요</h2>
-            <p>책의 책갈피 버튼을 눌러 여기에 담아 보세요.</p>
+            <h2>
+              {history ? "최근 읽은 책이 없어요" : "아직 서재가 비어 있어요"}
+            </h2>
+            <p>
+              {history
+                ? "책을 미리 읽으면 여기에 기록됩니다."
+                : "책의 책갈피 버튼을 눌러 여기에 담아 보세요."}
+            </p>
             <Link className="primary" href="/browse">
               도서 둘러보기
             </Link>
